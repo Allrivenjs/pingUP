@@ -24,7 +24,7 @@ IS_WINDOWS = platform.system() == "Windows"
 # referencia de latencia hacia el proveedor. Edita el archivo de config para
 # ajustar si conseguis algo mas preciso (ej. via netstat durante una partida).
 DEFAULT_TARGETS = [
-    {"label": "LoL (LAS)", "host": "la2.api.riotgames.com", "port": 443},
+    {"label": "LoL (LAN)", "host": "la1.api.riotgames.com", "port": 443},
     {"label": "Roblox", "host": "www.roblox.com", "port": 443},
     {"label": "FC26 (EA)", "host": "www.ea.com", "port": 443},
 ]
