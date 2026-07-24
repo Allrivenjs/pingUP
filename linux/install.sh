@@ -3,14 +3,34 @@ set -euo pipefail
 
 if [[ $EUID -ne 0 ]]; then
   echo "Correr con sudo: sudo ./install.sh [interfaz] [delay_ms] [jitter_ms]"
+  echo "Si omitis la interfaz, se pregunta interactivamente."
   exit 1
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="/opt/pingUP"
-IFACE="${1:-eno1}"
+IFACE="${1:-}"
 DELAY_MS="${2:-150ms}"
 JITTER_MS="${3:-50ms}"
+
+if [[ -z "$IFACE" ]]; then
+  mapfile -t IFACES < <(ip -br link show | awk '{print $1}' | grep -v '^lo$')
+  if [[ ${#IFACES[@]} -eq 0 ]]; then
+    echo "No se encontraron interfaces de red."
+    exit 1
+  fi
+  echo "Interfaces disponibles:"
+  for i in "${!IFACES[@]}"; do
+    printf "  %d) %s\n" "$((i + 1))" "${IFACES[$i]}"
+  done
+  read -rp "Elegi interfaz (numero): " choice
+  idx=$((choice - 1))
+  if [[ -z "${IFACES[$idx]:-}" ]]; then
+    echo "Opcion invalida."
+    exit 1
+  fi
+  IFACE="${IFACES[$idx]}"
+fi
 
 echo "Instalando pingUP en ${INSTALL_DIR} (interfaz=${IFACE}, delay=${DELAY_MS}, jitter=${JITTER_MS})"
 

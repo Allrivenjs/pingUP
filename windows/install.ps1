@@ -2,7 +2,8 @@
 param(
     [int]$DelayMs = 150,
     [int]$JitterMs = 50,
-    [string]$Target = "8.8.8.8"
+    [string]$Target = "8.8.8.8",
+    [int]$IfIndex = -1
 )
 
 $ErrorActionPreference = "Stop"
@@ -15,6 +16,25 @@ if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
+if ($IfIndex -lt 0) {
+    $adapters = Get-NetAdapter | Where-Object { $_.Status -eq "Up" } | Sort-Object ifIndex
+    if (-not $adapters) {
+        Write-Error "No se encontraron interfaces de red activas."
+        exit 1
+    }
+    Write-Host "Interfaces disponibles:"
+    for ($i = 0; $i -lt $adapters.Count; $i++) {
+        Write-Host ("  {0}) {1} (ifIndex={2})" -f ($i + 1), $adapters[$i].Name, $adapters[$i].ifIndex)
+    }
+    $choice = Read-Host "Elegi interfaz (numero)"
+    $idx = [int]$choice - 1
+    if ($idx -lt 0 -or $idx -ge $adapters.Count) {
+        Write-Error "Opcion invalida."
+        exit 1
+    }
+    $IfIndex = $adapters[$idx].ifIndex
+}
+
 if (-not (Test-Path $venv)) {
     python -m venv $venv
 }
@@ -24,6 +44,7 @@ if (-not (Test-Path $venv)) {
 [Environment]::SetEnvironmentVariable("PINGUP_DELAY_MS", "$DelayMs", "User")
 [Environment]::SetEnvironmentVariable("PINGUP_JITTER_MS", "$JitterMs", "User")
 [Environment]::SetEnvironmentVariable("PINGUP_TARGET", "$Target", "User")
+[Environment]::SetEnvironmentVariable("PINGUP_IFIDX", "$IfIndex", "User")
 
 $pythonw = Join-Path $venv "Scripts\pythonw.exe"
 $hotkeyScript = Join-Path $root "key_ping_windows.py"
@@ -46,7 +67,7 @@ $overlayPrincipal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USE
 Unregister-ScheduledTask -TaskName $overlayTask -Confirm:$false -ErrorAction SilentlyContinue
 Register-ScheduledTask -TaskName $overlayTask -Action $overlayAction -Trigger $trigger -Principal $overlayPrincipal -Force | Out-Null
 
-Write-Host "Tarea '$hotkeyTask' creada (delay ${DelayMs}ms +/- ${JitterMs}ms). Requiere admin, se ejecuta al iniciar sesion."
+Write-Host "Tarea '$hotkeyTask' creada (delay ${DelayMs}ms +/- ${JitterMs}ms, ifIndex=${IfIndex}). Requiere admin, se ejecuta al iniciar sesion."
 Write-Host "Tarea '$overlayTask' creada (ping hacia ${Target}). No requiere admin."
 Write-Host "Para iniciarlas ahora sin reiniciar sesion:"
 Write-Host "  Start-ScheduledTask -TaskName $hotkeyTask"

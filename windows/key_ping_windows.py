@@ -12,6 +12,7 @@ import pydivert
 HOTKEY = "ctrl+alt+p"
 DELAY_S = float(os.environ.get("PINGUP_DELAY_MS", "150")) / 1000
 JITTER_S = float(os.environ.get("PINGUP_JITTER_MS", "50")) / 1000
+IFIDX = os.environ.get("PINGUP_IFIDX", "").strip()
 STATE_FILE = os.environ.get(
     "PINGUP_STATE_FILE",
     os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "pingUP", "state.txt"),
@@ -43,7 +44,10 @@ def sender_loop():
 
 def divert_loop():
     global _seq
-    with pydivert.WinDivert("outbound and ip") as w:
+    filter_expr = "outbound and ip"
+    if IFIDX:
+        filter_expr += f" and ifIdx == {IFIDX}"
+    with pydivert.WinDivert(filter_expr) as w:
         threading.Thread(target=sender_loop, daemon=True).start()
         for packet in w:
             with lock:
@@ -70,7 +74,8 @@ def main():
     write_state(False)
     threading.Thread(target=divert_loop, daemon=True).start()
     keyboard.add_hotkey(HOTKEY, toggle)
-    print(f"Escuchando {HOTKEY} (requiere Administrador)... Ctrl+C para salir.", flush=True)
+    iface_info = f"ifIdx={IFIDX}" if IFIDX else "todas las interfaces"
+    print(f"Escuchando {HOTKEY} (requiere Administrador). Interfaz: {iface_info}. Ctrl+C para salir.", flush=True)
     keyboard.wait()
 
 
