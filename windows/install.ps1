@@ -3,7 +3,8 @@ param(
     [int]$DelayMs = 150,
     [int]$JitterMs = 50,
     [string]$Target = "8.8.8.8",
-    [int]$IfIndex = -1
+    [int]$IfIndex = -1,
+    [int]$AutoHideSeconds = 10
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,6 +46,7 @@ if (-not (Test-Path $venv)) {
 [Environment]::SetEnvironmentVariable("PINGUP_JITTER_MS", "$JitterMs", "User")
 [Environment]::SetEnvironmentVariable("PINGUP_TARGET", "$Target", "User")
 [Environment]::SetEnvironmentVariable("PINGUP_IFIDX", "$IfIndex", "User")
+[Environment]::SetEnvironmentVariable("PINGUP_AUTOHIDE_S", "$AutoHideSeconds", "User")
 
 $pythonw = Join-Path $venv "Scripts\pythonw.exe"
 $hotkeyScript = Join-Path $root "key_ping_windows.py"
@@ -68,7 +70,7 @@ Unregister-ScheduledTask -TaskName $overlayTask -Confirm:$false -ErrorAction Sil
 Register-ScheduledTask -TaskName $overlayTask -Action $overlayAction -Trigger $trigger -Principal $overlayPrincipal -Force | Out-Null
 
 Write-Host "Tarea '$hotkeyTask' creada (delay ${DelayMs}ms +/- ${JitterMs}ms, ifIndex=${IfIndex}). Requiere admin, se ejecuta al iniciar sesion."
-Write-Host "Tarea '$overlayTask' creada (ping hacia ${Target}). No requiere admin."
+Write-Host "Tarea '$overlayTask' creada (ping hacia ${Target}, autohide ${AutoHideSeconds}s). No requiere admin. Ctrl+Alt+O muestra/oculta."
 Write-Host "Para iniciarlas ahora sin reiniciar sesion:"
 Write-Host "  Start-ScheduledTask -TaskName $hotkeyTask"
 Write-Host "  Start-ScheduledTask -TaskName $overlayTask"

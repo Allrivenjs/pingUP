@@ -4,7 +4,8 @@ After=graphical-session.target
 
 [Service]
 Environment=PINGUP_TARGET=__TARGET__
-ExecStart=/usr/bin/python3 __SCRIPT__
+Environment=PINGUP_AUTOHIDE_S=__AUTOHIDE_S__
+ExecStart=__PYTHON__ __SCRIPT__
 Restart=on-failure
 
 [Install]
