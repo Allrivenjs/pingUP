@@ -2,6 +2,7 @@
 import os
 import queue
 import random
+import tempfile
 import threading
 import time
 
@@ -11,11 +12,24 @@ import pydivert
 HOTKEY = "ctrl+alt+p"
 DELAY_S = float(os.environ.get("PINGUP_DELAY_MS", "150")) / 1000
 JITTER_S = float(os.environ.get("PINGUP_JITTER_MS", "50")) / 1000
+STATE_FILE = os.environ.get(
+    "PINGUP_STATE_FILE",
+    os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "pingUP", "state.txt"),
+)
 
 active = False
 lock = threading.Lock()
 pending = queue.PriorityQueue()
 _seq = 0
+
+
+def write_state(is_on):
+    try:
+        os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+        with open(STATE_FILE, "w") as f:
+            f.write("ON" if is_on else "OFF")
+    except OSError:
+        pass
 
 
 def sender_loop():
@@ -48,10 +62,12 @@ def toggle(*_args):
     with lock:
         active = not active
         state = active
+    write_state(state)
     print(f"netem-sim {'ON' if state else 'OFF'} (delay {DELAY_S * 1000:.0f}ms +/- {JITTER_S * 1000:.0f}ms)", flush=True)
 
 
 def main():
+    write_state(False)
     threading.Thread(target=divert_loop, daemon=True).start()
     keyboard.add_hotkey(HOTKEY, toggle)
     print(f"Escuchando {HOTKEY} (requiere Administrador)... Ctrl+C para salir.", flush=True)

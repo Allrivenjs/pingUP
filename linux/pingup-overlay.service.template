@@ -1,0 +1,11 @@
+[Unit]
+Description=pingUP - overlay de ping en pantalla
+After=graphical-session.target
+
+[Service]
+Environment=PINGUP_TARGET=__TARGET__
+ExecStart=/usr/bin/python3 __SCRIPT__
+Restart=on-failure
+
+[Install]
+WantedBy=graphical-session.target
