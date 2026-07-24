@@ -40,7 +40,7 @@ if (-not (Test-Path $venv)) {
     python -m venv $venv
 }
 
-& "$venv\Scripts\pip.exe" install --quiet keyboard pydivert
+& "$venv\Scripts\pip.exe" install --quiet keyboard pydivert psutil
 
 [Environment]::SetEnvironmentVariable("PINGUP_DELAY_MS", "$DelayMs", "User")
 [Environment]::SetEnvironmentVariable("PINGUP_JITTER_MS", "$JitterMs", "User")

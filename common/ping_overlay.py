@@ -18,16 +18,28 @@ TOGGLE_HOTKEY = "ctrl+alt+o"
 TCP_TIMEOUT_S = 1.5
 TCP_INTERVAL_S = 2.5
 IS_WINDOWS = platform.system() == "Windows"
+CURRENT_PLATFORM = "windows" if IS_WINDOWS else "linux"
+
+LOL_PROCESS_NAMES = {"league of legends.exe"}
+LOL_PORT_RANGE = range(5000, 5500)
 
 # Estos hosts son infraestructura oficial conocida de cada proveedor, NO el
-# servidor exacto de partida (esos son dinamicos / no publicos). Sirven como
-# referencia de latencia hacia el proveedor. Edita el archivo de config para
-# ajustar si conseguis algo mas preciso (ej. via netstat durante una partida).
+# servidor exacto de partida (esos son dinamicos / no publicos, y varios
+# quedan detras de un CDN que termina la conexion cerca tuyo sin importar
+# donde este el datacenter real). Sirven como referencia de latencia hacia
+# el proveedor. Edita el archivo de config si conseguis algo mas preciso.
+# LoL usa deteccion dinamica: cuando el proceso del juego esta en partida,
+# se mide ping directo a la IP real del servidor (no a un host fijo).
 DEFAULT_TARGETS = [
-    {"label": "LoL (LAN)", "host": "la1.api.riotgames.com", "port": 443},
+    {"label": "LoL", "dynamic": "lol_match", "platforms": ["windows"]},
     {"label": "Roblox", "host": "www.roblox.com", "port": 443},
-    {"label": "FC26 (EA)", "host": "www.ea.com", "port": 443},
+    {"label": "FC26 (EA)", "host": "www.ea.com", "port": 443, "platforms": ["windows"]},
 ]
+
+
+def _platform_ok(t):
+    platforms = t.get("platforms")
+    return not platforms or CURRENT_PLATFORM in platforms
 
 DEFAULT_STATE_FILE = (
     os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "pingUP", "state.txt")
@@ -46,6 +58,7 @@ TARGETS_FILE = os.environ.get("PINGUP_TARGETS_FILE", DEFAULT_TARGETS_FILE)
 toggle_visibility_requested = threading.Event()
 targets_lock = threading.Lock()
 target_results = {}
+target_status = {}
 
 
 def load_targets():
@@ -55,23 +68,23 @@ def load_targets():
             with open(TARGETS_FILE, "w") as f:
                 json.dump(DEFAULT_TARGETS, f, indent=2)
         except OSError:
-            return DEFAULT_TARGETS
+            return [t for t in DEFAULT_TARGETS if _platform_ok(t)]
     try:
         with open(TARGETS_FILE) as f:
             data = json.load(f)
         if isinstance(data, list) and data:
-            return data
+            return [t for t in data if _platform_ok(t)]
     except (OSError, json.JSONDecodeError):
         pass
-    return DEFAULT_TARGETS
+    return [t for t in DEFAULT_TARGETS if _platform_ok(t)]
 
 
-def measure_ping():
+def icmp_ping(host, samples=SAMPLES):
     if IS_WINDOWS:
-        cmd = ["ping", "-n", str(SAMPLES), "-w", "1000", TARGET]
+        cmd = ["ping", "-n", str(samples), "-w", "1000", host]
     else:
-        cmd = ["ping", "-c", str(SAMPLES), "-i", "0.2", "-W", "1", TARGET]
-    kwargs = {"capture_output": True, "text": True, "timeout": SAMPLES + 3}
+        cmd = ["ping", "-c", str(samples), "-i", "0.2", "-W", "1", host]
+    kwargs = {"capture_output": True, "text": True, "timeout": samples + 3}
     if IS_WINDOWS:
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     try:
@@ -80,6 +93,10 @@ def measure_ping():
         return None
     times = [float(m) for m in re.findall(r"time[=<]\s*([\d.]+)\s*ms", out, re.IGNORECASE)]
     return sum(times) / len(times) if times else None
+
+
+def measure_ping():
+    return icmp_ping(TARGET)
 
 
 def tcp_ping(host, port):
@@ -92,15 +109,61 @@ def tcp_ping(host, port):
         return None
 
 
+def resolve_lol_match_ip():
+    """Busca la IP real del servidor de partida via las conexiones activas
+    del proceso del juego. Requiere psutil (solo se instala en Windows)."""
+    try:
+        import psutil
+    except ImportError:
+        return None, "psutil no disponible"
+
+    for proc in psutil.process_iter(["name"]):
+        try:
+            name = (proc.info["name"] or "").lower()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+        if name not in LOL_PROCESS_NAMES:
+            continue
+        try:
+            conns = proc.connections(kind="inet")
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+        fallback = None
+        for c in conns:
+            if not c.raddr:
+                continue
+            ip = c.raddr.ip if hasattr(c.raddr, "ip") else c.raddr[0]
+            port = c.raddr.port if hasattr(c.raddr, "port") else c.raddr[1]
+            if ip.startswith("127.") or ip == "::1":
+                continue
+            if port in LOL_PORT_RANGE:
+                return ip, None
+            fallback = ip
+        if fallback:
+            return fallback, None
+
+    return None, "sin partida activa"
+
+
+def measure_target(t):
+    if t.get("dynamic") == "lol_match":
+        ip, status = resolve_lol_match_ip()
+        if ip is None:
+            return None, status
+        return icmp_ping(ip, samples=3), ip
+    return tcp_ping(t["host"], t.get("port", 443)), None
+
+
 def start_targets_worker():
     targets = load_targets()
 
     def worker():
         while True:
             for t in targets:
-                rtt = tcp_ping(t["host"], t.get("port", 443))
+                rtt, status = measure_target(t)
                 with targets_lock:
                     target_results[t["label"]] = rtt
+                    target_status[t["label"]] = status
             time.sleep(TCP_INTERVAL_S)
 
     threading.Thread(target=worker, daemon=True).start()
@@ -292,10 +355,13 @@ class Overlay:
     def update_target_labels(self):
         with targets_lock:
             results = dict(target_results)
+            statuses = dict(target_status)
         for label, widget in self.target_labels.items():
             rtt = results.get(label)
             if rtt is None:
-                widget.config(text=f"{label}: -- ms", fg="gray")
+                status = statuses.get(label)
+                text = f"{label}: {status}" if status else f"{label}: -- ms"
+                widget.config(text=text, fg="gray")
             else:
                 color = "lime" if rtt < 80 else "yellow" if rtt < 150 else "red"
                 widget.config(text=f"{label}: {rtt:.0f} ms", fg=color)
