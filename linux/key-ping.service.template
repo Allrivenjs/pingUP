@@ -1,0 +1,15 @@
+[Unit]
+Description=pingUP - toggle network latency (netem) via Ctrl+Alt+P
+After=network.target
+
+[Service]
+Type=simple
+Environment=PINGUP_IFACE=__IFACE__
+Environment=PINGUP_DELAY_MS=__DELAY_MS__
+Environment=PINGUP_JITTER_MS=__JITTER_MS__
+ExecStart=__VENV__/bin/python __SCRIPT__
+Restart=on-failure
+User=root
+
+[Install]
+WantedBy=multi-user.target
