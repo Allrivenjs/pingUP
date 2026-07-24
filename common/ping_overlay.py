@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
+import json
 import os
 import platform
 import re
+import socket
 import subprocess
 import tempfile
 import threading
+import time
 import tkinter as tk
 
 TARGET = os.environ.get("PINGUP_TARGET", "8.8.8.8")
@@ -12,7 +15,19 @@ INTERVAL_MS = 1500
 SAMPLES = 6
 AUTO_HIDE_S = float(os.environ.get("PINGUP_AUTOHIDE_S", "10"))
 TOGGLE_HOTKEY = "ctrl+alt+o"
+TCP_TIMEOUT_S = 1.5
+TCP_INTERVAL_S = 2.5
 IS_WINDOWS = platform.system() == "Windows"
+
+# Estos hosts son infraestructura oficial conocida de cada proveedor, NO el
+# servidor exacto de partida (esos son dinamicos / no publicos). Sirven como
+# referencia de latencia hacia el proveedor. Edita el archivo de config para
+# ajustar si conseguis algo mas preciso (ej. via netstat durante una partida).
+DEFAULT_TARGETS = [
+    {"label": "LoL (LAS)", "host": "la2.api.riotgames.com", "port": 443},
+    {"label": "Roblox", "host": "www.roblox.com", "port": 443},
+    {"label": "FC26 (EA)", "host": "www.ea.com", "port": 443},
+]
 
 DEFAULT_STATE_FILE = (
     os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "pingUP", "state.txt")
@@ -21,7 +36,34 @@ DEFAULT_STATE_FILE = (
 )
 STATE_FILE = os.environ.get("PINGUP_STATE_FILE", DEFAULT_STATE_FILE)
 
+DEFAULT_TARGETS_FILE = (
+    os.path.join(os.environ.get("APPDATA", tempfile.gettempdir()), "pingUP", "targets.json")
+    if IS_WINDOWS
+    else os.path.expanduser("~/.config/pingUP/targets.json")
+)
+TARGETS_FILE = os.environ.get("PINGUP_TARGETS_FILE", DEFAULT_TARGETS_FILE)
+
 toggle_visibility_requested = threading.Event()
+targets_lock = threading.Lock()
+target_results = {}
+
+
+def load_targets():
+    if not os.path.exists(TARGETS_FILE):
+        try:
+            os.makedirs(os.path.dirname(TARGETS_FILE), exist_ok=True)
+            with open(TARGETS_FILE, "w") as f:
+                json.dump(DEFAULT_TARGETS, f, indent=2)
+        except OSError:
+            return DEFAULT_TARGETS
+    try:
+        with open(TARGETS_FILE) as f:
+            data = json.load(f)
+        if isinstance(data, list) and data:
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return DEFAULT_TARGETS
 
 
 def measure_ping():
@@ -38,6 +80,31 @@ def measure_ping():
         return None
     times = [float(m) for m in re.findall(r"time[=<]\s*([\d.]+)\s*ms", out, re.IGNORECASE)]
     return sum(times) / len(times) if times else None
+
+
+def tcp_ping(host, port):
+    start = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=TCP_TIMEOUT_S):
+            pass
+        return (time.monotonic() - start) * 1000
+    except OSError:
+        return None
+
+
+def start_targets_worker():
+    targets = load_targets()
+
+    def worker():
+        while True:
+            for t in targets:
+                rtt = tcp_ping(t["host"], t.get("port", 443))
+                with targets_lock:
+                    target_results[t["label"]] = rtt
+            time.sleep(TCP_INTERVAL_S)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return targets
 
 
 def read_lag_state():
@@ -102,7 +169,8 @@ def start_hotkey_listener():
 
 
 class Overlay:
-    def __init__(self):
+    def __init__(self, targets):
+        self.targets = targets
         self.root = tk.Tk()
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
@@ -113,22 +181,37 @@ class Overlay:
         self.root.geometry("+40+60")
         self.root.configure(bg="black")
 
-        frame = tk.Frame(self.root, bg="black")
-        frame.pack()
+        main_frame = tk.Frame(self.root, bg="black")
+        main_frame.pack(fill="x")
 
-        self.dot = tk.Label(frame, text="●", fg="gray", bg="black", font=("Consolas", 11, "bold"))
+        self.dot = tk.Label(main_frame, text="●", fg="gray", bg="black", font=("Consolas", 11, "bold"))
         self.dot.pack(side="left", padx=(6, 0), pady=2)
 
         self.label = tk.Label(
-            frame, text=f"{TARGET}: -- ms", fg="lime", bg="black",
+            main_frame, text=f"{TARGET}: -- ms", fg="lime", bg="black",
             font=("Consolas", 11, "bold"), padx=6, pady=2,
         )
         self.label.pack(side="left")
 
-        self._drag = {"x": 0, "y": 0}
-        for widget in (self.root, frame, self.dot, self.label):
-            widget.bind("<Button-1>", self._start_drag)
+        self.targets_frame = tk.Frame(self.root, bg="black")
+        self.target_labels = {}
+        for t in self.targets:
+            lbl = tk.Label(
+                self.targets_frame, text=f"{t['label']}: -- ms", fg="gray", bg="black",
+                font=("Consolas", 9), padx=6, anchor="w",
+            )
+            lbl.pack(fill="x")
+            self.target_labels[t["label"]] = lbl
+
+        self.expanded = False
+
+        self._drag = {"x": 0, "y": 0, "start_root": (0, 0)}
+        # No bindear en self.root: es el "toplevel" implicito en la cadena de
+        # bindtags de sus hijos, asi que duplicaria cada evento (toggle+detoggle).
+        for widget in (main_frame, self.dot, self.label):
+            widget.bind("<ButtonPress-1>", self._start_drag)
             widget.bind("<B1-Motion>", self._on_drag)
+            widget.bind("<ButtonRelease-1>", self._on_release)
 
         self.visible = True
         self.prev_lag_state = None
@@ -136,15 +219,33 @@ class Overlay:
 
         self.update_ping()
         self.update_lag_state()
+        self.update_target_labels()
         self.poll_toggle_requests()
 
     def _start_drag(self, event):
-        self._drag["x"], self._drag["y"] = event.x_root - self.root.winfo_x(), event.y_root - self.root.winfo_y()
+        self._drag["x"] = event.x_root - self.root.winfo_x()
+        self._drag["y"] = event.y_root - self.root.winfo_y()
+        self._drag["start_root"] = (event.x_root, event.y_root)
 
     def _on_drag(self, event):
         x = event.x_root - self._drag["x"]
         y = event.y_root - self._drag["y"]
         self.root.geometry(f"+{x}+{y}")
+
+    def _on_release(self, event):
+        dx = event.x_root - self._drag["start_root"][0]
+        dy = event.y_root - self._drag["start_root"][1]
+        dist = (dx * dx + dy * dy) ** 0.5
+        if dist < 15:
+            self.toggle_expanded()
+
+    def toggle_expanded(self):
+        if self.expanded:
+            self.targets_frame.pack_forget()
+            self.expanded = False
+        else:
+            self.targets_frame.pack(fill="x")
+            self.expanded = True
 
     def show(self):
         if not self.visible:
@@ -188,6 +289,18 @@ class Overlay:
             self.label.config(text=f"{TARGET}: {rtt:.0f} ms", fg=color)
         self.root.after(INTERVAL_MS, self.update_ping)
 
+    def update_target_labels(self):
+        with targets_lock:
+            results = dict(target_results)
+        for label, widget in self.target_labels.items():
+            rtt = results.get(label)
+            if rtt is None:
+                widget.config(text=f"{label}: -- ms", fg="gray")
+            else:
+                color = "lime" if rtt < 80 else "yellow" if rtt < 150 else "red"
+                widget.config(text=f"{label}: {rtt:.0f} ms", fg=color)
+        self.root.after(1500, self.update_target_labels)
+
     def update_lag_state(self):
         state = read_lag_state()
         if state is None:
@@ -212,5 +325,7 @@ class Overlay:
 
 if __name__ == "__main__":
     start_hotkey_listener()
-    print(f"Overlay listo. {TOGGLE_HOTKEY} muestra/oculta. Auto-hide {AUTO_HIDE_S:.0f}s tras apagar el lag.", flush=True)
-    Overlay().run()
+    targets = start_targets_worker()
+    print(f"Overlay listo. {TOGGLE_HOTKEY} muestra/oculta. Click en el visor expande la lista de servidores.", flush=True)
+    print(f"Targets ({TARGETS_FILE}): {[t['label'] for t in targets]}", flush=True)
+    Overlay(targets).run()
